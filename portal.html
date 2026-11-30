@@ -433,6 +433,41 @@
         </p>
       </div>
 
+      <div id="connectorWorkspace" class="hidden">
+        <hr>
+        <h3>Approved Connector Workspace</h3>
+        <p class="muted">Submit a referral only when the business or organisation contact has agreed that their details may be shared with ALKETUM MEDIA GROUP for follow-up.</p>
+
+        <div class="panel">
+          <h3>Submit a Referral</h3>
+          <label for="referralBusinessName">Business / Organisation Name</label>
+          <input id="referralBusinessName" maxlength="160" required>
+
+          <label for="referralContactName">Contact Person's Full Name</label>
+          <input id="referralContactName" maxlength="160" required>
+
+          <label for="referralEmail">Contact Email (optional)</label>
+          <input id="referralEmail" type="email" maxlength="254">
+
+          <label for="referralPhone">Contact Phone / WhatsApp (optional)</label>
+          <input id="referralPhone" type="tel" maxlength="40">
+
+          <label for="referralDetails">Referral Details (optional)</label>
+          <textarea id="referralDetails" maxlength="2000" rows="4" placeholder="Briefly describe the business, creator, ministry or support requested."></textarea>
+
+          <label class="muted" for="referralConsent">
+            <input id="referralConsent" type="checkbox" style="width:auto; margin-right:8px;">
+            I confirm that the contact has agreed to the sharing of the details entered above with ALKETUM MEDIA GROUP for follow-up.
+          </label>
+
+          <button id="submitReferralButton" type="button">Submit Referral</button>
+        </div>
+
+        <h3>My Referrals</h3>
+        <p id="connectorReferralMessage" class="muted" aria-live="polite">Loading your referrals...</p>
+        <div id="connectorReferralList" aria-live="polite"></div>
+      </div>
+
       <button id="logoutButton" class="secondary" type="button">
         Sign Out
       </button>
@@ -706,6 +741,14 @@ async function loadConnectorProfile() {
     statusBox.textContent = details;
     statusBox.classList.remove("hidden");
 
+    const workspace = $("connectorWorkspace");
+    if (data.application_status === "approved" && data.connector_code) {
+      workspace.classList.remove("hidden");
+      await loadConnectorReferrals(data.id);
+    } else {
+      workspace.classList.add("hidden");
+    }
+
   } catch (error) {
     content.textContent =
       "Your Connector application could not be loaded. Please refresh the page or contact ALKETUM for assistance.";
@@ -713,6 +756,156 @@ async function loadConnectorProfile() {
       error.message || "The Connector application could not be checked.",
       true
     );
+  }
+}
+
+async function loadConnectorReferrals(connectorId) {
+  const message = $("connectorReferralMessage");
+  const list = $("connectorReferralList");
+  message.textContent = "Loading your referrals...";
+  list.replaceChildren();
+
+  try {
+    const { data, error } = await db
+      .from("connector_referrals")
+      .select("id, business_name, contact_name, email, phone, referral_details, referral_status, submitted_at, review_note")
+      .eq("connector_id", connectorId)
+      .order("submitted_at", { ascending: false });
+
+    if (error) throw error;
+
+    if (!data || data.length === 0) {
+      message.textContent = "You have not submitted any referrals yet.";
+      return;
+    }
+
+    message.textContent = data.length + " referral(s) found.";
+
+    data.forEach(referral => {
+      const card = document.createElement("div");
+      card.className = "status";
+      card.style.marginTop = "12px";
+
+      const heading = document.createElement("strong");
+      heading.textContent = referral.business_name + " — " +
+        String(referral.referral_status || "unknown").toUpperCase();
+      card.appendChild(heading);
+
+      const contact = document.createElement("p");
+      contact.textContent = "Contact: " + referral.contact_name;
+      card.appendChild(contact);
+
+      if (referral.email) {
+        const email = document.createElement("p");
+        email.textContent = "Email: " + referral.email;
+        card.appendChild(email);
+      }
+
+      if (referral.phone) {
+        const phone = document.createElement("p");
+        phone.textContent = "Phone: " + referral.phone;
+        card.appendChild(phone);
+      }
+
+      if (referral.referral_details) {
+        const details = document.createElement("p");
+        details.textContent = "Details: " + referral.referral_details;
+        card.appendChild(details);
+      }
+
+      if (referral.review_note) {
+        const note = document.createElement("p");
+        note.textContent = "ALKETUM review note: " + referral.review_note;
+        card.appendChild(note);
+      }
+
+      const date = document.createElement("small");
+      date.textContent = referral.submitted_at
+        ? "Submitted: " + new Date(referral.submitted_at).toLocaleString()
+        : "";
+      card.appendChild(date);
+
+      list.appendChild(card);
+    });
+  } catch (error) {
+    message.textContent = "Your referrals could not be loaded. Please refresh the page.";
+    console.error("Connector referral loading error:", error);
+  }
+}
+
+async function submitConnectorReferral() {
+  clearMessage();
+
+  if (!currentUser) {
+    showMessage("Please sign in before submitting a referral.", true);
+    return;
+  }
+
+  const businessName = $("referralBusinessName").value.trim();
+  const contactName = $("referralContactName").value.trim();
+  const email = $("referralEmail").value.trim();
+  const phone = $("referralPhone").value.trim();
+  const details = $("referralDetails").value.trim();
+  const consent = $("referralConsent").checked;
+  const button = $("submitReferralButton");
+
+  if (!businessName || businessName.length > 160) {
+    showMessage("Please enter a business or organisation name (maximum 160 characters).", true);
+    return;
+  }
+
+  if (!contactName || contactName.length > 160) {
+    showMessage("Please enter the contact person's name (maximum 160 characters).", true);
+    return;
+  }
+
+  if (email.length > 254 || phone.length > 40 || details.length > 2000) {
+    showMessage("Please check the email, phone and referral-details length limits.", true);
+    return;
+  }
+
+  if (!consent) {
+    showMessage("Please confirm that the contact agreed to their details being shared.", true);
+    return;
+  }
+
+  setBusy(button, true, "Submitting referral...");
+
+  try {
+    const { data, error } = await db.rpc("submit_connector_referral", {
+      p_business_name: businessName,
+      p_contact_name: contactName,
+      p_email: email || null,
+      p_phone: phone || null,
+      p_referral_details: details || null,
+      p_consent_confirmed: true
+    });
+
+    if (error) throw error;
+    if (!data) throw new Error("The referral submission was not confirmed.");
+
+    $("referralBusinessName").value = "";
+    $("referralContactName").value = "";
+    $("referralEmail").value = "";
+    $("referralPhone").value = "";
+    $("referralDetails").value = "";
+    $("referralConsent").checked = false;
+
+    showMessage("Your referral has been submitted to ALKETUM for review.");
+    const { data: connector, error: connectorError } = await db
+      .from("community_connectors")
+      .select("id")
+      .eq("auth_user_id", currentUser.id)
+      .eq("application_status", "approved")
+      .maybeSingle();
+
+    if (connectorError) throw connectorError;
+    if (connector) await loadConnectorReferrals(connector.id);
+
+  } catch (error) {
+    showMessage(error.message || "Your referral could not be submitted.", true);
+  } finally {
+    setBusy(button, false);
   }
 }
 
@@ -1849,6 +2042,7 @@ $("sendRecoveryButton").addEventListener("click", sendPasswordRecovery);
 $("updatePasswordButton").addEventListener("click", updatePassword);
 $("completeAccountButton").addEventListener("click", completeAccount);
 $("applyConnectorButton").addEventListener("click", submitConnectorApplication);
+$("submitReferralButton").addEventListener("click", submitConnectorReferral);
 $("campaignButton").addEventListener("click", submitCampaign);
 $("logoutButton").addEventListener("click", logout);
 
