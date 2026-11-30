@@ -281,19 +281,19 @@
 
   <!-- CLIENT REGISTRATION AND SIGN IN -->
   <section id="authPanel" class="panel">
-    <h2>Client Account Access</h2>
+    <h2>AMPLIFY Account Access</h2>
 
     <p class="muted">
-      Register your business or sign in to manage your campaign enquiries.
+      Create one login to register a business, apply as a Community Connector, or access both services.
     </p>
 
     <div id="registrationSection">
-      <h3>Create a client account</h3>
+      <h3>Create your AMPLIFY login</h3>
 
-      <label for="businessName">Business / Organisation Name</label>
-      <input id="businessName" maxlength="160" autocomplete="organization" required>
+      <label for="businessName">Business / Organisation Name (optional for Connector applicants)</label>
+      <input id="businessName" maxlength="160" autocomplete="organization">
 
-      <label for="contactName">Contact Person</label>
+      <label for="contactName">Full Name / Contact Person</label>
       <input id="contactName" maxlength="160" autocomplete="name" required>
 
       <label for="registerEmail">Email Address</label>
@@ -306,11 +306,11 @@
       <input id="registerPassword" type="password" minlength="8" autocomplete="new-password" required>
 
       <button id="registerButton" type="button">
-        Register My Business
+        Create Account
       </button>
 
       <p class="muted">
-        Your account will begin with pending status. Registration does not automatically activate paid services.
+        To apply only as a Community Connector, leave the business name blank. After confirming your email and signing in, you can submit a separate Connector application. Business registration remains optional.
       </p>
     </div>
 
@@ -398,7 +398,43 @@
       </p>
     </div>
 
-    <div class="panel">
+    <!-- COMMUNITY CONNECTOR -->
+    <div id="connectorSection" class="panel">
+      <h2>Community Connector</h2>
+
+      <p class="muted">
+        Apply to volunteer as a Community Connector and refer businesses, creators or ministries to AMPLIFY AMPLIFY. Participation is voluntary, there is no application fee, and income is not guaranteed. A fixed R100 reward may be payable only after the first qualifying campaign payment is verified and the campaign is approved, subject to programme rules.
+      </p>
+
+      <div id="connectorContent" class="muted">
+        Checking your Connector application...
+      </div>
+
+      <div id="connectorStatus" class="status hidden" role="status" aria-live="polite"></div>
+
+      <div id="connectorApplicationForm" class="hidden">
+        <h3>Community Connector Application</h3>
+
+        <label for="connectorFullName">Full Name</label>
+        <input id="connectorFullName" maxlength="160" autocomplete="name" required>
+
+        <label for="connectorEmail">Email Address</label>
+        <input id="connectorEmail" type="email" readonly>
+
+        <label for="connectorPhone">WhatsApp / Phone Number (optional)</label>
+        <input id="connectorPhone" type="tel" maxlength="40" autocomplete="tel">
+
+        <button id="applyConnectorButton" type="button">
+          Submit Connector Application
+        </button>
+
+        <p class="muted">
+          Your application will remain pending until reviewed by ALKETUM. You may use the same login for a separate business account.
+        </p>
+      </div>
+    </div>
+
+    <div id="businessOverviewPanel" class="panel">
       <h2>Business Dashboard</h2>
 
       <p id="welcome" class="muted"></p>
@@ -604,6 +640,8 @@ function showAccountSetupOnly() {
   $("recoveryPanel").style.display = "none";
   $("dashboard").style.display = "block";
   $("accountSetup").style.display = "block";
+  $("connectorSection").style.display = "block";
+  $("businessOverviewPanel").style.display = "none";
   $("campaignSection").style.display = "none";
   $("campaignHistorySection").style.display = "none";
 }
@@ -615,6 +653,146 @@ function prepareAccountSetup() {
   $("setupBusinessName").value = "";
   $("setupContactName").value = "";
   $("setupPhone").value = "";
+}
+
+async function loadConnectorProfile() {
+  if (!currentUser) return;
+
+  const content = $("connectorContent");
+  const form = $("connectorApplicationForm");
+  const statusBox = $("connectorStatus");
+
+  $("connectorSection").style.display = "block";
+  content.textContent = "Checking your Connector application...";
+  form.style.display = "none";
+  statusBox.classList.add("hidden");
+  statusBox.textContent = "";
+
+  try {
+    const { data, error } = await db
+      .from("community_connectors")
+      .select("id, full_name, email, phone, application_status, connector_code, applied_at, reviewed_at, review_note")
+      .eq("auth_user_id", currentUser.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!data) {
+      content.textContent =
+        "No Community Connector application is linked to this login yet. You may apply below.";
+      $("connectorFullName").value =
+        currentUser.user_metadata?.full_name || "";
+      $("connectorEmail").value = currentUser.email || "";
+      $("connectorPhone").value = "";
+      form.style.display = "block";
+      return;
+    }
+
+    content.textContent =
+      "Your Community Connector application is already on record.";
+
+    const status = String(data.application_status || "unknown").toUpperCase();
+    let details = "Application status: " + status;
+
+    if (data.connector_code) {
+      details += "\nConnector code: " + data.connector_code;
+    }
+
+    if (data.review_note) {
+      details += "\nALKETUM review note: " + data.review_note;
+    }
+
+    statusBox.textContent = details;
+    statusBox.classList.remove("hidden");
+
+  } catch (error) {
+    content.textContent =
+      "Your Connector application could not be loaded. Please refresh the page or contact ALKETUM for assistance.";
+    showMessage(
+      error.message || "The Connector application could not be checked.",
+      true
+    );
+  }
+}
+
+async function submitConnectorApplication() {
+  clearMessage();
+
+  if (!currentUser) {
+    showMessage("Please sign in before applying as a Connector.", true);
+    return;
+  }
+
+  const fullName = $("connectorFullName").value.trim();
+  const phone = $("connectorPhone").value.trim();
+  const button = $("applyConnectorButton");
+
+  if (!fullName || fullName.length > 160) {
+    showMessage("Please enter your full name (maximum 160 characters).", true);
+    return;
+  }
+
+  if (phone.length > 40) {
+    showMessage("Your phone number must be 40 characters or fewer.", true);
+    return;
+  }
+
+  setBusy(button, true, "Submitting application...");
+
+  try {
+    const { data: existing, error: existingError } = await db
+      .from("community_connectors")
+      .select("id")
+      .eq("auth_user_id", currentUser.id)
+      .maybeSingle();
+
+    if (existingError) throw existingError;
+
+    if (existing) {
+      await loadConnectorProfile();
+      showMessage(
+        "A Connector application already exists for this login. Your existing application has been displayed.",
+        true
+      );
+      return;
+    }
+
+    const { error } = await db.rpc(
+      "register_community_connector",
+      {
+        p_full_name: fullName,
+        p_email: currentUser.email || null,
+        p_phone: phone || null
+      }
+    );
+
+    if (error) {
+      if (error.code === "23505") {
+        await loadConnectorProfile();
+        showMessage(
+          "A Connector application already exists for this login. Your existing application has been displayed.",
+          true
+        );
+        return;
+      }
+
+      throw error;
+    }
+
+    showMessage(
+      "Your Community Connector application has been submitted and is pending ALKETUM review."
+    );
+
+    await loadConnectorProfile();
+
+  } catch (error) {
+    showMessage(
+      error.message || "Your Connector application could not be submitted.",
+      true
+    );
+  } finally {
+    setBusy(button, false);
+  }
 }
 
 async function createBusinessAccount(details) {
@@ -643,8 +821,8 @@ async function register() {
   const password = $("registerPassword").value;
   const button = $("registerButton");
 
-  if (!businessName || !contactName || !email || !password) {
-    showMessage("Please complete all required registration fields.", true);
+  if (!contactName || !email || !password) {
+    showMessage("Please complete your name, email address and password.", true);
     return;
   }
 
@@ -661,7 +839,10 @@ async function register() {
       password,
       options: {
         emailRedirectTo:
-          "https://amplifyamplify.vercel.app/portal.html"
+          "https://amplifyamplify.vercel.app/portal.html",
+        data: {
+          full_name: contactName
+        }
       }
     });
 
@@ -670,22 +851,28 @@ async function register() {
     if (data.session && data.user) {
       currentUser = data.user;
 
-      await createBusinessAccount({
-        businessName,
-        contactName,
-        phone
-      });
+      if (businessName) {
+        await createBusinessAccount({
+          businessName,
+          contactName,
+          phone
+        });
+      }
 
       $("registerPassword").value = "";
 
       showMessage(
-        "Registration successful. Your client account is pending ALKETUM approval."
+        businessName
+          ? "Login created. Your business account is pending ALKETUM approval."
+          : "Login created. You can now apply as a Community Connector without registering a business."
       );
 
       await loadDashboard();
     } else {
       showMessage(
-        "Registration submitted. Please check your email to confirm your login before continuing."
+        businessName
+          ? "Registration submitted. Please confirm your email, then sign in to complete your business account."
+          : "Login registration submitted. Please confirm your email, then sign in to apply as a Community Connector."
       );
     }
 
@@ -896,6 +1083,9 @@ async function loadDashboard() {
 
     currentUser = userData.user;
 
+    // Connector access is independent of the business client account.
+    await loadConnectorProfile();
+
     // FIXED: Complete client account query.
     const { data: account, error } = await db
       .from("client_accounts")
@@ -922,6 +1112,8 @@ async function loadDashboard() {
     $("recoveryPanel").style.display = "none";
     $("dashboard").style.display = "block";
     $("accountSetup").style.display = "none";
+    $("connectorSection").style.display = "block";
+    $("businessOverviewPanel").style.display = "block";
     $("campaignSection").style.display = "block";
     $("campaignHistorySection").style.display = "block";
 
@@ -1655,6 +1847,7 @@ $("loginButton").addEventListener("click", login);
 $("sendRecoveryButton").addEventListener("click", sendPasswordRecovery);
 $("updatePasswordButton").addEventListener("click", updatePassword);
 $("completeAccountButton").addEventListener("click", completeAccount);
+$("applyConnectorButton").addEventListener("click", submitConnectorApplication);
 $("campaignButton").addEventListener("click", submitCampaign);
 $("logoutButton").addEventListener("click", logout);
 
