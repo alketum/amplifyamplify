@@ -296,6 +296,10 @@
         <div id="journalAdminMessage" class="message" role="status"></div>
         <h3>Articles and submissions</h3>
         <div class="table-wrap"><table><thead><tr><th>Title</th><th>Author</th><th>Category</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead><tbody id="journalArticlesTable"><tr><td colspan="6">Loading Journal articles...</td></tr></tbody></table></div>
+
+        <h3>Guest Contributor Applications</h3>
+        <p class="muted">Approve contributors before they can submit articles. Suspended or rejected accounts cannot submit.</p>
+        <div class="table-wrap"><table><thead><tr><th>Contributor</th><th>Email</th><th>Status</th><th>Applied</th><th>Review</th></tr></thead><tbody id="journalContributorsTable"><tr><td colspan="5">Loading contributor applications...</td></tr></tbody></table></div>
       </div>
 
       <div class="grid">
@@ -634,6 +638,11 @@ async function loadDashboard() {
     renderPayments(paymentRows, campaignRows, accountRows);
     renderCampaignFiles(files || [], campaignRows, accountRows);
     await loadJournalArticles();
+    try { await loadJournalContributors(); }
+    catch (journalContributorError) {
+      console.error("Contributor applications could not load:", journalContributorError);
+      $("journalContributorsTable").innerHTML = '<tr><td colspan="5">Contributor applications are temporarily unavailable.</td></tr>';
+    }
 
     $("totalAccounts").textContent = accountRows.length;
 
@@ -1439,6 +1448,54 @@ async function completeCampaign(campaignId) {
         return '<tr><td>' + escapeHTML(a.title) + '<div class="muted">' + escapeHTML(a.slug) + '</div></td><td>' + escapeHTML(a.author_display_name) + '</td><td>' + escapeHTML(a.category) + '</td><td>' + statusLabel(a.status) + '</td><td>' + escapeHTML(formatDate(a.updated_at)) + '</td><td><button type="button" class="secondary" data-journal-action="edit" data-journal-id="' + escapeHTML(a.id) + '">Edit</button>' + publishButton + '</td></tr>';
       }).join("");
     }
+
+    async function loadJournalContributors() {
+      const { data: allowed, error: authError } = await db.rpc("is_alketum_admin");
+      if (authError) throw authError;
+      if (allowed !== true) throw new Error("Contributor management access denied.");
+      const { data, error } = await db.from("journal_contributors")
+        .select("user_id,email,display_name,status,created_at")
+        .order("created_at", { ascending:false });
+      if (error) throw error;
+      const tbody = $("journalContributorsTable");
+      if (!data || !data.length) {
+        tbody.innerHTML = '<tr><td colspan="5">No guest contributor applications yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = data.map(c => {
+        const actions = c.status === "pending"
+          ? '<button type="button" class="primary" data-contributor-action="approved" data-user-id="' + escapeHTML(c.user_id) + '">Approve</button><button type="button" class="secondary" data-contributor-action="rejected" data-user-id="' + escapeHTML(c.user_id) + '">Reject</button>'
+          : c.status === "approved"
+            ? '<button type="button" class="secondary" data-contributor-action="suspended" data-user-id="' + escapeHTML(c.user_id) + '">Suspend</button>'
+            : '<button type="button" class="primary" data-contributor-action="approved" data-user-id="' + escapeHTML(c.user_id) + '">Approve</button>';
+        return '<tr><td>' + escapeHTML(c.display_name) + '</td><td>' + escapeHTML(c.email) + '</td><td>' + escapeHTML(c.status) + '</td><td>' + escapeHTML(formatDate(c.created_at)) + '</td><td>' + actions + '</td></tr>';
+      }).join("");
+    }
+    $("journalContributorsTable").addEventListener("click", async event => {
+      const button = event.target.closest("button[data-contributor-action]");
+      if (!button) return;
+      button.disabled = true;
+      try {
+        const { data: allowed, error: authError } = await db.rpc("is_alketum_admin");
+        if (authError) throw authError;
+        if (allowed !== true) throw new Error("Administrator permission denied.");
+        const status = button.dataset.contributorAction;
+        const userId = button.dataset.userId;
+        if (!["approved","suspended","rejected"].includes(status)) return;
+        const { error } = await db.from("journal_contributors").update({
+          status,
+          approved_by: status === "approved" ? currentUser.id : null,
+          reviewed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        }).eq("user_id", userId);
+        if (error) throw error;
+        showMessage("journalAdminMessage", "Contributor status updated: " + status + ".");
+        await loadJournalContributors();
+      } catch (error) {
+        showMessage("journalAdminMessage", error.message || "Contributor review failed.", true);
+      } finally { button.disabled = false; }
+    });
+
     $("journalTitle").addEventListener("input", () => {
       if (!$("journalArticleId").value) $("journalSlug").value = makeJournalSlug($("journalTitle").value);
     });
