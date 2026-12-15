@@ -111,13 +111,49 @@ footer a{color:#00cfff;text-decoration:none}
     <p class="note">New stories will appear here after editorial review and approval.</p>
   </section>
 
+
   <section class="contribute" aria-labelledby="contribute-title">
-    <span class="tag">Contribute your voice</span>
-    <h2 id="contribute-title">Have a story, idea or experience to share?</h2>
-    <p>We welcome pitches from entrepreneurs, ministry leaders, artists, creators and community voices. Tell our editorial team what you would like to contribute. Guest submissions are reviewed first; sending a pitch does not guarantee publication.</p>
-    <a class="btn" href="https://wa.me/27661498648?text=Hello%20AMPLIFY%20JOURNAL%20Editorial%20Team.%20I%20would%20like%20to%20submit%20a%20story%20idea%20for%20editorial%20review." target="_blank" rel="noopener noreferrer">Send a story pitch</a>
-    <p class="note">Please send a short introduction, proposed headline, topic and a brief summary. Do not send confidential or sensitive personal information.</p>
+    <span class="tag">Guest contributor portal</span>
+    <h2 id="contribute-title">Apply to become an AMPLIFY JOURNAL contributor</h2>
+    <p>Create an account or sign in. Every application is reviewed by the editorial team. Only approved contributors can submit articles, and every article still requires editorial approval before publication.</p>
+    <form id="contributorAuthForm" class="contrib-form">
+      <label for="contributorName">Your display name</label>
+      <input id="contributorName" maxlength="120" placeholder="Your name or author name" required>
+      <label for="contributorEmail">Email address</label>
+      <input id="contributorEmail" type="email" autocomplete="email" required>
+      <label for="contributorPassword">Password</label>
+      <input id="contributorPassword" type="password" minlength="8" autocomplete="current-password" required>
+      <div class="contrib-actions">
+        <button class="btn" type="submit" id="contributorSignup">Create account / Apply</button>
+        <button class="cat" type="button" id="contributorSignin">Sign in</button>
+      </div>
+    </form>
+    <p class="note" id="contributorMessage" role="status" aria-live="polite">Use an email address you can access. If email confirmation is enabled, confirm your address before signing in.</p>
+    <div id="contributorWorkspace" hidden>
+      <h3 id="contributorWelcome" class="section-title"></h3>
+      <div id="contributorStatus" class="note" role="status"></div>
+      <form id="contributorArticleForm" class="contrib-form" hidden>
+        <h3>Submit an article for editorial review</h3>
+        <label for="contributorArticleTitle">Article title</label>
+        <input id="contributorArticleTitle" maxlength="180" required>
+        <label for="contributorArticleCategory">Category</label>
+        <select id="contributorArticleCategory" required>
+          <option>Entrepreneurship</option><option>Gospel & Ministry</option><option>Creators & Digital Media</option><option>Kasi & Community</option><option>Technology & AI</option><option>Fashion</option><option>Music</option><option>Motivation</option><option>Community Impact</option><option>Interviews & Success Stories</option>
+        </select>
+        <label for="contributorArticleExcerpt">Short introduction</label>
+        <textarea id="contributorArticleExcerpt" rows="3" maxlength="500"></textarea>
+        <label for="contributorArticleBody">Article content</label>
+        <textarea id="contributorArticleBody" rows="9" required></textarea>
+        <button class="btn" type="submit" id="contributorSubmitButton">Submit for review</button>
+      </form>
+      <h3 class="section-title">My submissions</h3>
+      <div id="myJournalSubmissions" class="note">Sign in to view your submissions.</div>
+      <button class="cat" type="button" id="contributorSignout">Sign out</button>
+    </div>
+    <p class="note">Please submit original work and ensure you have permission to share any images or personal stories. Submission does not guarantee publication.</p>
+    <a class="btn" href="https://wa.me/27661498648?text=Hello%20AMPLIFY%20JOURNAL%20Editorial%20Team.%20I%20would%20like%20to%20discuss%20a%20story%20pitch." target="_blank" rel="noopener noreferrer">Contact the editorial team</a>
   </section>
+
 </div>
 </main>
 
@@ -136,7 +172,131 @@ footer a{color:#00cfff;text-decoration:none}
   const buttons=[...document.querySelectorAll(".cat")];
   const stories=document.getElementById("stories");
   const empty=document.getElementById("empty");
+
   let active="all";
+  let contributorSession=null;
+  const contributorMessage=document.getElementById("contributorMessage");
+  const workspace=document.getElementById("contributorWorkspace");
+  const articleForm=document.getElementById("contributorArticleForm");
+  const contributorCategories=["Entrepreneurship","Gospel & Ministry","Creators & Digital Media","Kasi & Community","Technology & AI","Fashion","Music","Motivation","Community Impact","Interviews & Success Stories"];
+
+  function setContributorMessage(message,isError=false){
+    contributorMessage.textContent=message;
+    contributorMessage.style.color=isError?"#ffb3b3":"#aebdc6";
+  }
+  async function refreshContributor(session,displayName){
+    contributorSession=session;
+    const user=session.user;
+    workspace.hidden=false;
+    document.getElementById("contributorWelcome").textContent="Welcome, "+(displayName||user.email||"contributor");
+    const {data:record,error}=await db.from("journal_contributors")
+      .select("display_name,status,email").eq("user_id",user.id).maybeSingle();
+    if(error)throw error;
+    let contributor=record;
+    if(!contributor){
+      const name=(displayName||user.user_metadata?.full_name||user.email?.split("@")[0]||"Guest contributor").trim();
+      const {data:created,error:createError}=await db.from("journal_contributors")
+        .insert({user_id:user.id,display_name:name,email:user.email,status:"pending"})
+        .select("display_name,status,email").single();
+      if(createError)throw createError;
+      contributor=created;
+    }
+    document.getElementById("contributorWelcome").textContent="Welcome, "+contributor.display_name;
+    const status=document.getElementById("contributorStatus");
+    articleForm.hidden=contributor.status!=="approved";
+    if(contributor.status==="approved"){
+      status.textContent="Your contributor account is approved. You may submit articles for editorial review.";
+      await loadMySubmissions();
+    }else if(contributor.status==="pending"){
+      status.textContent="Your application is pending editorial approval. You will be able to submit articles after approval.";
+      document.getElementById("myJournalSubmissions").textContent="No article submissions yet.";
+    }else{
+      status.textContent="Your contributor account status is "+contributor.status+". Please contact the editorial team if you need assistance.";
+      document.getElementById("myJournalSubmissions").textContent="Article submissions are unavailable for this account.";
+    }
+  }
+  async function loadMySubmissions(){
+    const {data,error}=await db.from("journal_articles")
+      .select("title,category,status,created_at").eq("author_id",contributorSession.user.id)
+      .order("created_at",{ascending:false});
+    if(error)throw error;
+    const target=document.getElementById("myJournalSubmissions");
+    target.replaceChildren();
+    if(!data||!data.length){target.textContent="No submissions yet.";return;}
+    data.forEach(item=>{
+      const row=document.createElement("p");
+      row.className="note";
+      row.textContent=item.title+" · "+item.category+" · "+item.status;
+      target.appendChild(row);
+    });
+  }
+  document.getElementById("contributorAuthForm").addEventListener("submit",async event=>{
+    event.preventDefault();
+    const button=document.getElementById("contributorSignup");
+    button.disabled=true;
+    try{
+      const email=document.getElementById("contributorEmail").value.trim();
+      const password=document.getElementById("contributorPassword").value;
+      const name=document.getElementById("contributorName").value.trim();
+      if(!name)throw new Error("Please enter your display name.");
+      const {data,error}=await db.auth.signUp({email,password,options:{data:{full_name:name}}});
+      if(error)throw error;
+      if(data.session){
+        await refreshContributor(data.session,name);
+        setContributorMessage("Your account is created and your contributor application is submitted for review.");
+      }else{
+        setContributorMessage("Account created. Check your email to confirm your address, then return here and select Sign in to complete your application.");
+      }
+    }catch(error){setContributorMessage(error.message||"Could not create your account.",true);}
+    finally{button.disabled=false;}
+  });
+  document.getElementById("contributorSignin").addEventListener("click",async()=>{
+    const button=document.getElementById("contributorSignin");
+    button.disabled=true;
+    try{
+      const email=document.getElementById("contributorEmail").value.trim();
+      const password=document.getElementById("contributorPassword").value;
+      if(!email||!password)throw new Error("Enter your email address and password first.");
+      const {data,error}=await db.auth.signInWithPassword({email,password});
+      if(error)throw error;
+      await refreshContributor(data.session,document.getElementById("contributorName").value.trim());
+      setContributorMessage("You are signed in.");
+    }catch(error){setContributorMessage(error.message||"Sign in failed.",true);}
+    finally{button.disabled=false;}
+  });
+  articleForm.addEventListener("submit",async event=>{
+    event.preventDefault();
+    const button=document.getElementById("contributorSubmitButton");
+    button.disabled=true;
+    try{
+      if(!contributorSession)throw new Error("Please sign in again.");
+      const title=document.getElementById("contributorArticleTitle").value.trim();
+      const category=document.getElementById("contributorArticleCategory").value;
+      const body=document.getElementById("contributorArticleBody").value.trim();
+      if(!title||!body||!contributorCategories.includes(category))throw new Error("Complete the title, category and article content.");
+      const contributorName=document.getElementById("contributorWelcome").textContent.replace("Welcome, ","");
+      const slug=title.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")+"-"+Date.now().toString(36);
+      const {error}=await db.from("journal_articles").insert({
+        title,slug,category,body,excerpt:document.getElementById("contributorArticleExcerpt").value.trim()||null,
+        author_id:contributorSession.user.id,author_display_name:contributorName,status:"submitted"
+      });
+      if(error)throw error;
+      articleForm.reset();
+      setContributorMessage("Article submitted. It will remain private until the editorial team approves publication.");
+      await loadMySubmissions();
+    }catch(error){setContributorMessage(error.message||"Article submission failed.",true);}
+    finally{button.disabled=false;}
+  });
+  document.getElementById("contributorSignout").addEventListener("click",async()=>{
+    await db.auth.signOut();
+    contributorSession=null;workspace.hidden=true;articleForm.hidden=true;
+    setContributorMessage("You have signed out.");
+  });
+  db.auth.getSession().then(async({data,error})=>{
+    if(error)throw error;
+    if(data.session)await refreshContributor(data.session);
+  }).catch(error=>setContributorMessage(error.message||"Could not restore your contributor session.",true));
+
 
   function makeText(tag,className,value){
     const el=document.createElement(tag);
