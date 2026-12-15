@@ -184,7 +184,7 @@ footer a{color:#00cfff;text-decoration:none}
     contributorMessage.textContent=message;
     contributorMessage.style.color=isError?"#ffb3b3":"#aebdc6";
   }
-  async function refreshContributor(session,displayName){
+  async function refreshContributor(session,displayName,applyIfMissing=false){
     contributorSession=session;
     const user=session.user;
     workspace.hidden=false;
@@ -193,13 +193,20 @@ footer a{color:#00cfff;text-decoration:none}
       .select("display_name,status,email").eq("user_id",user.id).maybeSingle();
     if(error)throw error;
     let contributor=record;
-    if(!contributor){
-      const name=(displayName||user.user_metadata?.full_name||user.email?.split("@")[0]||"Guest contributor").trim();
+    if(!contributor && applyIfMissing){
+      const name=(displayName||"").trim();
+      if(name.length<2)throw new Error("Enter your display name to apply as a contributor.");
       const {data:created,error:createError}=await db.from("journal_contributors")
         .insert({user_id:user.id,display_name:name,email:user.email,status:"pending"})
         .select("display_name,status,email").single();
       if(createError)throw createError;
       contributor=created;
+    }
+    if(!contributor){
+      articleForm.hidden=true;
+      document.getElementById("contributorStatus").textContent="You are signed in, but have not applied as a Journal contributor yet. Enter your display name and select Sign in to submit your application.";
+      document.getElementById("myJournalSubmissions").textContent="No contributor application found.";
+      return;
     }
     document.getElementById("contributorWelcome").textContent="Welcome, "+contributor.display_name;
     const status=document.getElementById("contributorStatus");
@@ -242,7 +249,7 @@ footer a{color:#00cfff;text-decoration:none}
       const {data,error}=await db.auth.signUp({email,password,options:{data:{full_name:name}}});
       if(error)throw error;
       if(data.session){
-        await refreshContributor(data.session,name);
+        await refreshContributor(data.session,name,true);
         setContributorMessage("Your account is created and your contributor application is submitted for review.");
       }else{
         setContributorMessage("Account created. Check your email to confirm your address, then return here and select Sign in to complete your application.");
@@ -259,7 +266,7 @@ footer a{color:#00cfff;text-decoration:none}
       if(!email||!password)throw new Error("Enter your email address and password first.");
       const {data,error}=await db.auth.signInWithPassword({email,password});
       if(error)throw error;
-      await refreshContributor(data.session,document.getElementById("contributorName").value.trim());
+      await refreshContributor(data.session,document.getElementById("contributorName").value.trim(),true);
       setContributorMessage("You are signed in.");
     }catch(error){setContributorMessage(error.message||"Sign in failed.",true);}
     finally{button.disabled=false;}
@@ -292,10 +299,7 @@ footer a{color:#00cfff;text-decoration:none}
     contributorSession=null;workspace.hidden=true;articleForm.hidden=true;
     setContributorMessage("You have signed out.");
   });
-  db.auth.getSession().then(async({data,error})=>{
-    if(error)throw error;
-    if(data.session)await refreshContributor(data.session);
-  }).catch(error=>setContributorMessage(error.message||"Could not restore your contributor session.",true));
+  // Contributors sign in explicitly before their private workspace is loaded.
 
 
   function makeText(tag,className,value){
