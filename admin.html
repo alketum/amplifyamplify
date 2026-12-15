@@ -93,6 +93,8 @@
       border: 1px solid #465674;
     }
 
+    select, textarea { display:block; width:100%; padding:13px; margin:9px 0 14px; border-radius:7px; border:1px solid #45536c; background:#0c1426; color:white; font-size:16px; font-family:inherit; }
+    textarea { resize:vertical; line-height:1.5; }
     button:disabled {
       opacity: .55;
       cursor: not-allowed;
@@ -271,6 +273,29 @@
         </div>
 
         <div id="dashboardMessage" class="message" role="status"></div>
+      </div>
+
+      <div class="panel" id="journalAdminPanel">
+        <h2>THE AMPLIFY JOURNAL — Editorial Desk</h2>
+        <p class="muted">Create articles, save drafts and publish only after editorial approval. Available to verified ALKETUM administrators only.</p>
+        <form id="journalArticleForm">
+          <input type="hidden" id="journalArticleId">
+          <label for="journalTitle">Article title</label><input id="journalTitle" maxlength="180" required>
+          <label for="journalSlug">Article URL slug</label><input id="journalSlug" maxlength="180" required>
+          <label for="journalCategory">Category</label>
+          <select id="journalCategory" required>
+            <option>Entrepreneurship</option><option>Gospel & Ministry</option><option>Creators & Digital Media</option><option>Kasi & Community</option><option>Technology & AI</option><option>Fashion</option><option>Music</option><option>Motivation</option><option>Community Impact</option><option>Interviews & Success Stories</option>
+          </select>
+          <label for="journalAuthor">Author display name</label><input id="journalAuthor" maxlength="120" required>
+          <label for="journalExcerpt">Short introduction</label><textarea id="journalExcerpt" rows="3" maxlength="500"></textarea>
+          <label for="journalBody">Article content</label><textarea id="journalBody" rows="10" required></textarea>
+          <label for="journalCover">Cover image URL (optional)</label><input id="journalCover" type="url">
+          <button class="primary" type="submit" id="journalSaveButton">Save draft</button>
+          <button class="secondary" type="button" id="journalResetButton">Clear form</button>
+        </form>
+        <div id="journalAdminMessage" class="message" role="status"></div>
+        <h3>Articles and submissions</h3>
+        <div class="table-wrap"><table><thead><tr><th>Title</th><th>Author</th><th>Category</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead><tbody id="journalArticlesTable"><tr><td colspan="6">Loading Journal articles...</td></tr></tbody></table></div>
       </div>
 
       <div class="grid">
@@ -608,6 +633,7 @@ async function loadDashboard() {
     renderCampaigns(campaignRows, accountRows);
     renderPayments(paymentRows, campaignRows, accountRows);
     renderCampaignFiles(files || [], campaignRows, accountRows);
+    await loadJournalArticles();
 
     $("totalAccounts").textContent = accountRows.length;
 
@@ -1377,6 +1403,90 @@ async function completeCampaign(campaignId) {
         );
       }
     }
+
+
+    const JOURNAL_CATEGORIES = ["Entrepreneurship","Gospel & Ministry","Creators & Digital Media","Kasi & Community","Technology & AI","Fashion","Music","Motivation","Community Impact","Interviews & Success Stories"];
+    window.journalArticleCache = [];
+
+    function makeJournalSlug(value) {
+      return String(value || "").toLowerCase().trim().normalize("NFKD")
+        .replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    }
+    function resetJournalForm() {
+      $("journalArticleForm").reset();
+      $("journalArticleId").value = "";
+      $("journalSaveButton").textContent = "Save draft";
+      clearMessage("journalAdminMessage");
+    }
+    async function loadJournalArticles() {
+      const { data: allowed, error: authError } = await db.rpc("is_alketum_admin");
+      if (authError) throw authError;
+      if (allowed !== true) throw new Error("Journal editorial access denied.");
+      const { data, error } = await db.from("journal_articles")
+        .select("id,title,slug,category,author_display_name,status,updated_at,excerpt,body,cover_image_url")
+        .order("updated_at", { ascending:false });
+      if (error) throw error;
+      window.journalArticleCache = data || [];
+      const tbody = $("journalArticlesTable");
+      if (!window.journalArticleCache.length) {
+        tbody.innerHTML = '<tr><td colspan="6">No Journal articles yet. Create the first draft above.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = window.journalArticleCache.map(a => {
+        const publishButton = a.status === "published"
+          ? '<button type="button" class="secondary" data-journal-action="unpublish" data-journal-id="' + escapeHTML(a.id) + '">Return to draft</button>'
+          : '<button type="button" class="primary" data-journal-action="publish" data-journal-id="' + escapeHTML(a.id) + '">Publish</button>';
+        return '<tr><td>' + escapeHTML(a.title) + '<div class="muted">' + escapeHTML(a.slug) + '</div></td><td>' + escapeHTML(a.author_display_name) + '</td><td>' + escapeHTML(a.category) + '</td><td>' + statusLabel(a.status) + '</td><td>' + escapeHTML(formatDate(a.updated_at)) + '</td><td><button type="button" class="secondary" data-journal-action="edit" data-journal-id="' + escapeHTML(a.id) + '">Edit</button>' + publishButton + '</td></tr>';
+      }).join("");
+    }
+    $("journalTitle").addEventListener("input", () => {
+      if (!$("journalArticleId").value) $("journalSlug").value = makeJournalSlug($("journalTitle").value);
+    });
+    $("journalArticleForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const button=$("journalSaveButton"); button.disabled=true; clearMessage("journalAdminMessage");
+      try {
+        const {data:allowed,error:authError}=await db.rpc("is_alketum_admin");
+        if(authError) throw authError;
+        if(allowed!==true) throw new Error("Administrator permission denied.");
+        const title=$("journalTitle").value.trim(), slug=makeJournalSlug($("journalSlug").value);
+        const category=$("journalCategory").value, author=$("journalAuthor").value.trim(), articleBody=$("journalBody").value.trim();
+        if(!title||!slug||!author||!articleBody||!JOURNAL_CATEGORIES.includes(category)) throw new Error("Complete the title, slug, category, author and article content.");
+        const payload={title,slug,category,author_display_name:author,excerpt:$("journalExcerpt").value.trim()||null,body:articleBody,cover_image_url:$("journalCover").value.trim()||null,updated_at:new Date().toISOString()};
+        const id=$("journalArticleId").value;
+        let result;
+        if(id) result=await db.from("journal_articles").update(payload).eq("id",id).select("id").single();
+        else {payload.author_id=currentUser.id;payload.status="draft";result=await db.from("journal_articles").insert(payload).select("id").single();}
+        if(result.error) throw result.error;
+        showMessage("journalAdminMessage","Draft saved successfully.");
+        resetJournalForm(); await loadJournalArticles();
+      } catch(error) { showMessage("journalAdminMessage",error.message||"Could not save article.",true); }
+      finally { button.disabled=false; }
+    });
+    $("journalResetButton").addEventListener("click",resetJournalForm);
+    $("journalArticlesTable").addEventListener("click",async event=>{
+      const button=event.target.closest("button[data-journal-action]"); if(!button)return;
+      const article=window.journalArticleCache.find(a=>a.id===button.dataset.journalId); if(!article)return;
+      try {
+        const {data:allowed,error:authError}=await db.rpc("is_alketum_admin");
+        if(authError)throw authError; if(allowed!==true)throw new Error("Administrator permission denied.");
+        const action=button.dataset.journalAction;
+        if(action==="edit"){
+          $("journalArticleId").value=article.id;$("journalTitle").value=article.title||"";$("journalSlug").value=article.slug||"";
+          $("journalCategory").value=article.category;$("journalAuthor").value=article.author_display_name||"";
+          $("journalExcerpt").value=article.excerpt||"";$("journalBody").value=article.body||"";$("journalCover").value=article.cover_image_url||"";
+          $("journalSaveButton").textContent="Update article";$("journalAdminPanel").scrollIntoView({behavior:"smooth",block:"start"});return;
+        }
+        if(action!=="publish"&&action!=="unpublish")return;
+        const publishing=action==="publish";
+        if(!window.confirm(publishing?"Publish this article now? It will become publicly visible.":"Return this article to draft? It will no longer appear publicly."))return;
+        const now=new Date().toISOString();
+        const {error}=await db.from("journal_articles").update({status:publishing?"published":"draft",updated_at:now,reviewed_at:now,published_at:publishing?now:null}).eq("id",article.id);
+        if(error)throw error;
+        showMessage("journalAdminMessage",publishing?"Article published.":"Article returned to draft.");
+        await loadJournalArticles();
+      } catch(error){showMessage("journalAdminMessage",error.message||"Journal action failed.",true);}
+    });
 
     $("accountsTable").addEventListener("click", event => {
       const button = event.target.closest("button[data-account-id]");
