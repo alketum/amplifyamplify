@@ -13,6 +13,7 @@
 <meta property="og:title" content="THE AMPLIFY JOURNAL | Stories. Ideas. Opportunities.">
 <meta property="og:description" content="A space for stories, ideas and opportunities from across our communities.">
 <meta property="og:url" content="https://amplifyamplify.vercel.app/blog.html">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 *{box-sizing:border-box;margin:0}
 :root{color-scheme:dark}
@@ -126,38 +127,106 @@ footer a{color:#00cfff;text-decoration:none}
 </footer>
 <script>
 (function(){
-  const search=document.getElementById('search');
-  const select=document.getElementById('categorySelect');
-  const buttons=[...document.querySelectorAll('.cat')];
-  const stories=document.getElementById('stories');
-  const empty=document.getElementById('empty');
-  let active='all';
+  "use strict";
+  const SUPABASE_URL="https://wukojdsqimrzoakdmilr.supabase.co";
+  const SUPABASE_ANON_KEY="sb_publishable_4Rj9ZJ56xeDyPEw7ZQdbWA_endWv91u";
+  const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+  const search=document.getElementById("search");
+  const select=document.getElementById("categorySelect");
+  const buttons=[...document.querySelectorAll(".cat")];
+  const stories=document.getElementById("stories");
+  const empty=document.getElementById("empty");
+  let active="all";
+
+  function makeText(tag,className,value){
+    const el=document.createElement(tag);
+    if(className)el.className=className;
+    el.textContent=value||"";
+    return el;
+  }
+  function renderArticle(article){
+    const card=makeText("article","story","");
+    card.dataset.category=article.category||"";
+    card.appendChild(makeText("span","tag",article.category));
+    card.appendChild(makeText("h3","",article.title));
+    if(article.excerpt)card.appendChild(makeText("p","",article.excerpt));
+    const meta=[article.author_display_name||"THE AMPLIFY JOURNAL"];
+    if(article.published_at){
+      const date=new Date(article.published_at);
+      if(!Number.isNaN(date.getTime()))meta.push(date.toLocaleDateString("en-ZA",{year:"numeric",month:"short",day:"numeric"}));
+    }
+    card.appendChild(makeText("p","status",meta.join(" · ")));
+    const details=document.createElement("details");
+    details.style.marginTop="12px";
+    const summary=makeText("summary","","Read article");
+    summary.style.cursor="pointer";
+    summary.style.color="#00cfff";
+    details.appendChild(summary);
+    const body=makeText("p","",article.body);
+    body.style.whiteSpace="pre-wrap";
+    body.style.marginTop="12px";
+    details.appendChild(body);
+    card.appendChild(details);
+    stories.appendChild(card);
+  }
   function filter(){
     const q=search.value.trim().toLowerCase();
-    const cards=[...stories.querySelectorAll('.story')];
+    const cards=[...stories.querySelectorAll(".story")];
     let shown=0;
     cards.forEach(card=>{
-      const category=card.dataset.category||'';
-      const matchesCategory=active==='all'||category===active;
+      const matchesCategory=active==="all"||card.dataset.category===active;
       const matchesSearch=card.textContent.toLowerCase().includes(q);
       card.hidden=!(matchesCategory&&matchesSearch);
       if(!card.hidden)shown++;
     });
-    if(empty)empty.hidden=shown!==0;
+    if(empty){
+      empty.hidden=shown!==0;
+      if(shown===0&&cards.length>0)empty.textContent="No published stories match your search. Try another keyword or category.";
+    }
   }
-  buttons.forEach(button=>button.addEventListener('click',()=>{
+  buttons.forEach(button=>button.addEventListener("click",()=>{
     active=button.dataset.category;
     select.value=active;
-    buttons.forEach(item=>item.setAttribute('aria-pressed',String(item===button)));
+    buttons.forEach(item=>item.setAttribute("aria-pressed",String(item===button)));
     filter();
   }));
-  select.addEventListener('change',()=>{
+  select.addEventListener("change",()=>{
     active=select.value;
-    buttons.forEach(item=>item.setAttribute('aria-pressed',String(item.dataset.category===active)));
+    buttons.forEach(item=>item.setAttribute("aria-pressed",String(item.dataset.category===active)));
     filter();
   });
-  search.addEventListener('input',filter);
-  filter();
+  search.addEventListener("input",filter);
+
+  async function loadPublishedArticles(){
+    empty.hidden=false;
+    empty.textContent="Loading published stories…";
+    const {data,error}=await db
+      .from("journal_articles")
+      .select("id,title,excerpt,body,category,author_display_name,published_at")
+      .eq("status","published")
+      .not("published_at","is",null)
+      .lte("published_at",new Date().toISOString())
+      .order("published_at",{ascending:false});
+    if(error){
+      console.error("Journal articles could not be loaded:",error);
+      empty.hidden=false;
+      empty.textContent="Published stories are temporarily unavailable. Please try again shortly.";
+      return;
+    }
+    stories.querySelectorAll(".story").forEach(card=>card.remove());
+    if(!data||data.length===0){
+      empty.hidden=false;
+      empty.textContent="Our editorial stories are being prepared. Please check back soon.";
+      return;
+    }
+    data.forEach(renderArticle);
+    filter();
+  }
+  loadPublishedArticles().catch(error=>{
+    console.error("Journal loading error:",error);
+    empty.hidden=false;
+    empty.textContent="Published stories are temporarily unavailable. Please try again shortly.";
+  });
 })();
 </script>
 </body>
